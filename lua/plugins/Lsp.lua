@@ -1,8 +1,8 @@
 return {
 	"neovim/nvim-lspconfig",
 	dependencies = {
-		{ "williamboman/mason.nvim", config = true },
-		{ "williamboman/mason-lspconfig.nvim" },
+		{ "mason-org/mason.nvim", opts = {} },
+		{ "mason-org/mason-lspconfig.nvim" },
 		{ "j-hui/fidget.nvim", opts = {} },
 		"hrsh7th/cmp-nvim-lsp",
 		"MunifTanjim/nui.nvim",
@@ -53,21 +53,41 @@ return {
 
 		local capabilities = vim.lsp.protocol.make_client_capabilities()
 		capabilities = vim.tbl_deep_extend("force", capabilities, require("cmp_nvim_lsp").default_capabilities())
+		-- One position encoding for every client (clangd/null-ls/pyright use utf-16; ruff would pick utf-8)
 		capabilities.offsetEncoding = { "utf-16" }
+		capabilities.general = capabilities.general or {}
+		capabilities.general.positionEncodings = { "utf-16" }
 
-		local util = require("lspconfig.util")
 		local servers = {
+			-- JS / TS / JSX / TSX
 			ts_ls = {},
-			angularls = {},
-			denols = {
-				root_dir = util.root_pattern("deno.json", "deno.jsonc"),
-			},
-			eslint = {},
-			tailwindcss = {},
+			eslint = {}, -- only attaches in projects with an eslint config
+			-- Web / data formats
 			cssls = {},
 			html = {},
 			jsonls = {},
 			yamlls = {},
+			lemminx = { -- XML (also formats XML on save)
+				settings = {
+					xml = {
+						format = {
+							enabled = true,
+							trimTrailingWhitespace = true,
+							trimFinalNewlines = true,
+							insertFinalNewline = true,
+						},
+					},
+				},
+			},
+			taplo = { -- TOML (also formats TOML on save)
+				-- taplo ignores files outside a workspace ("detached"), so fall back to the file's directory
+				root_dir = function(bufnr, on_dir)
+					on_dir(
+						vim.fs.root(bufnr, { ".taplo.toml", "taplo.toml", ".git" })
+							or vim.fs.dirname(vim.api.nvim_buf_get_name(bufnr))
+					)
+				end,
+			},
 			lua_ls = {
 				settings = {
 					Lua = {
@@ -87,7 +107,6 @@ return {
 					"--function-arg-placeholders",
 					"--fallback-style=llvm",
 					"--query-driver=/usr/bin/clang++,/usr/bin/clang,/usr/bin/g++,/usr/bin/gcc,/usr/bin/c++,/usr/bin/cc",
-					"--log=verbose",
 				},
 				init_options = {
 					usePlaceholders = true,
@@ -95,8 +114,16 @@ return {
 					clangdFileStatus = true,
 				},
 			},
-			gopls = {},
-			rust_analyzer = {},
+			gopls = {
+				settings = {
+					gopls = {
+						gofumpt = true,
+						staticcheck = true,
+						analyses = { unusedparams = true, unusedwrite = true, nilness = true },
+					},
+				},
+			},
+			golangci_lint_ls = {}, -- needs the golangci-lint binary (installed below)
 			ruff = {},
 			pyright = {
 				-- Use the project's virtualenv: $VIRTUAL_ENV, else .venv/ or venv/ in the project root
@@ -145,17 +172,16 @@ return {
 					workspace = vim.fn.stdpath("data") .. "/jdtls-workspace/" .. vim.fn.fnamemodify(vim.fn.getcwd(), ":p:h:t"),
 				},
 			},
-			kotlin_language_server = {
-				init_options = {
-					storagePath = vim.fn.stdpath("cache") .. "/kotlin_language_server",
-				},
-			},
+			kotlin_lsp = {}, -- JetBrains' official Kotlin LSP (fwcd kotlin-language-server is deprecated)
 		}
 
-		require("mason").setup()
 		require("mason-lspconfig").setup({
 			ensure_installed = vim.tbl_keys(servers),
+			automatic_enable = false, -- enabled explicitly below
 		})
+
+		-- Non-LSP mason tools that LSP servers depend on
+		require("core.mason_ensure").ensure({ "golangci-lint" })
 
 		for server, server_cfg in pairs(servers) do
 			server_cfg.capabilities = vim.tbl_deep_extend("force", {}, capabilities, server_cfg.capabilities or {})

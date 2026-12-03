@@ -1,8 +1,10 @@
 return {
 	"nvimtools/none-ls.nvim",
+	event = { "BufReadPre", "BufNewFile" },
 	dependencies = {
 		"nvimtools/none-ls-extras.nvim",
-		"jayp0521/mason-null-ls.nvim",
+		"jay-babu/mason-null-ls.nvim",
+		"mason-org/mason.nvim",
 	},
 	config = function()
 		local null_ls = require("null-ls")
@@ -19,38 +21,73 @@ return {
 				"ktlint",
 				"google-java-format",
 				"ruff",
+				"goimports",
+				"gofumpt",
 			},
+			automatic_installation = false,
 		})
 
 		local sources = {
 			diagnostics.checkmake,
 			formatting.prettier.with({
-				filetypes = { "javascript", "typescript", "css", "html", "json", "yaml", "markdown" },
+				filetypes = {
+					"javascript",
+					"javascriptreact",
+					"typescript",
+					"typescriptreact",
+					"css",
+					"scss",
+					"html",
+					"json",
+					"jsonc",
+					"yaml",
+					"markdown",
+				},
 			}),
 			formatting.stylua,
-			formatting.shfmt,
-			formatting.clang_format,
+			formatting.shfmt.with({ filetypes = { "sh", "bash" } }),
+			formatting.clang_format.with({ filetypes = { "c", "cpp", "cuda", "proto" } }), -- not java: google-java-format owns it
 			formatting.ktlint,
 			formatting.google_java_format,
+			formatting.goimports, -- organise imports first …
+			formatting.gofumpt, -- … then stricter gofmt
 			require("none-ls.formatting.ruff_format"),
 		}
 
-		-- One persistent group; clear per-buffer to avoid duplicate format-on-save
-		local fmt_group = vim.api.nvim_create_augroup("LspFormatting", { clear = false })
+		null_ls.setup({ sources = sources })
 
-		null_ls.setup({
-			sources = sources,
-			on_attach = function(client, bufnr)
-				if client:supports_method("textDocument/formatting") then
-					vim.api.nvim_clear_autocmds({ group = fmt_group, buffer = bufnr })
-					vim.api.nvim_create_autocmd("BufWritePre", {
-						group = fmt_group,
-						buffer = bufnr,
-						callback = function()
-							vim.lsp.buf.format({ bufnr = bufnr, async = false })
-						end,
-					})
+		-- Format on save. Exactly one formatter per filetype:
+		--   * none-ls if it has a formatter for the filetype
+		--   * otherwise only the LSP servers whitelisted here (e.g. XML via lemminx, TOML via taplo)
+		-- Skip with <leader>sn (noautocmd w).
+		local lsp_formatters = { lemminx = true, taplo = true }
+		local sources_api = require("null-ls.sources")
+
+		vim.api.nvim_create_autocmd("BufWritePre", {
+			group = vim.api.nvim_create_augroup("FormatOnSave", { clear = true }),
+			callback = function(args)
+				local ft = vim.bo[args.buf].filetype
+				local use_null_ls = #sources_api.get_available(ft, null_ls.methods.FORMATTING) > 0
+				local function filter(client)
+					if use_null_ls then
+						return client.name == "null-ls"
+					end
+					return lsp_formatters[client.name] == true
 				end
+				local clients = vim.tbl_filter(
+					filter,
+					vim.lsp.get_clients({ bufnr = args.buf, method = "textDocument/formatting" })
+				)
+				if #clients == 0 then
+					return -- nothing formats this filetype; stay silent
+				end
+				if not use_null_ls then
+					-- LSP formatters (lemminx in particular) leave trailing whitespace outside elements
+					local view = vim.fn.winsaveview()
+					vim.cmd([[silent keepjumps keeppatterns %s/\s\+$//e]])
+					vim.fn.winrestview(view)
+				end
+				vim.lsp.buf.format({ bufnr = args.buf, async = false, timeout_ms = 5000, filter = filter })
 			end,
 		})
 	end,

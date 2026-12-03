@@ -1,4 +1,5 @@
 require("core.env")
+require("core.filetypes")
 require("core.options")
 require("core.keymaps")
 require("core.terminal")
@@ -17,4 +18,5 @@ require("lazy").setup({
     spec = {
         { import = "plugins" },
     },
+    rocks = { enabled = false }, -- no plugin needs luarocks
 })
